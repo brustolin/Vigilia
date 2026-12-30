@@ -88,18 +88,18 @@ func TestEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(t, app, "GET", "/admin", "", pair.AccessToken, 200)
-	newPair := pairFrom(t, request(t, app, "POST", "/auth/renew", jsonBody(map[string]string{"refresh_token": pair.RefreshToken}), "", 200))
-	request(t, app, "POST", "/auth/logout", jsonBody(map[string]string{"refresh_token": newPair.RefreshToken}), "", 204)
+	newPair := pairFrom(t, request(t, app, "POST", "/auth/renew", jsonBody(map[string]string{"refreshToken": pair.RefreshToken}), "", 200))
+	request(t, app, "POST", "/auth/logout", jsonBody(map[string]string{"refreshToken": newPair.RefreshToken}), "", 204)
 	request(t, app, "GET", "/live", "", newPair.AccessToken, 401)
 	pair = pairFrom(t, request(t, app, "POST", "/auth/login", jsonBody(map[string]string{"identifier": "ada", "password": pass}), "", 200))
 	changed := "a much longer new secure password"
-	request(t, app, "PUT", "/auth/password", jsonBody(map[string]string{"current_password": pass, "new_password": changed}), pair.AccessToken, 204)
-	request(t, app, "POST", "/auth/renew", jsonBody(map[string]string{"refresh_token": pair.RefreshToken}), "", 401)
+	request(t, app, "PUT", "/auth/password", jsonBody(map[string]string{"currentPassword": pass, "newPassword": changed}), pair.AccessToken, 204)
+	request(t, app, "POST", "/auth/renew", jsonBody(map[string]string{"refreshToken": pair.RefreshToken}), "", 401)
 	request(t, app, "POST", "/auth/forgot-password", `{"identifier":"ada"}`, "", 204)
 	if reset == "" {
 		t.Fatal("reset callback not invoked")
 	}
-	request(t, app, "POST", "/auth/reset-password", jsonBody(map[string]string{"reset_token": reset, "new_password": pass}), "", 204)
+	request(t, app, "POST", "/auth/reset-password", jsonBody(map[string]string{"resetToken": reset, "newPassword": pass}), "", 204)
 	pair = pairFrom(t, request(t, app, "POST", "/auth/login", jsonBody(map[string]string{"identifier": "ada", "password": pass}), "", 200))
 	request(t, app, "POST", "/auth/logout-all", "", pair.AccessToken, 204)
 	request(t, app, "GET", "/live", "", pair.AccessToken, 401)

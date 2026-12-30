@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,30 +92,72 @@ func TestPostgreSQLContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admin.Close()
-	schema := fmt.Sprintf("vigilia_test_%d", time.Now().UnixNano())
-	_, err = admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize())
+	database := fmt.Sprintf("vigilia_test_%d", time.Now().UnixNano())
+	_, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{database}.Sanitize())
 	check(t, err)
 	defer func() {
-		_, err := admin.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+		_, err := admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{database}.Sanitize())
 		if err != nil {
 			t.Error(err)
 		}
 	}()
 	config, err := pgxpool.ParseConfig(dsn)
 	check(t, err)
-	config.ConnConfig.RuntimeParams["search_path"] = schema
+	config.ConnConfig.Database = database
+	config.ConnConfig.RuntimeParams["search_path"] = "public"
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	check(t, err)
 	defer pool.Close()
 	store := postgresql.New(pool)
+	if err := store.VerifySchema(ctx); err == nil {
+		t.Fatal("verification created or accepted missing schema")
+	}
+	var schemaExists bool
+	check(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='vgl')").Scan(&schemaExists))
+	if schemaExists {
+		t.Fatal("verification created the vgl schema")
+	}
 	check(t, store.Migrate(ctx))
 	check(t, store.Migrate(ctx))
+	check(t, store.VerifySchema(ctx))
+	var tables []string
+	check(t, pool.QueryRow(ctx, "SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_tables WHERE schemaname='vgl'").Scan(&tables))
+	wantTables := []string{"accounts", "grants", "migrations", "recovery_tokens", "refresh_tokens", "role_permissions", "sessions"}
+	if !slices.Equal(tables, wantTables) {
+		t.Fatalf("got tables %v, want %v", tables, wantTables)
+	}
+	var searchPath string
+	check(t, pool.QueryRow(ctx, "SHOW search_path").Scan(&searchPath))
+	if searchPath != "public" {
+		t.Fatalf("store changed search path to %q", searchPath)
+	}
+	var checksum string
+	check(t, pool.QueryRow(ctx, "SELECT checksum FROM vgl.migrations WHERE version=1").Scan(&checksum))
+	if _, err := pool.Exec(ctx, "UPDATE vgl.migrations SET checksum='invalid' WHERE version=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.VerifySchema(ctx); err == nil {
+		t.Fatal("accepted mismatched schema checksum")
+	}
+	if err := store.Migrate(ctx); err == nil {
+		t.Fatal("migration accepted mismatched schema checksum")
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM vgl.migrations WHERE version=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.VerifySchema(ctx); err == nil {
+		t.Fatal("accepted missing version")
+	}
+	_, err = pool.Exec(ctx, "INSERT INTO vgl.migrations VALUES (1,$1)", checksum)
+	check(t, err)
+	check(t, store.VerifySchema(ctx))
 	store.Close()
 	check(t, pool.Ping(ctx))
 	storeContract(t, store)
 }
 
 func storeContract(t *testing.T, store vigilia.Store) {
+	t.Run("provisioning", func(t *testing.T) { provisioningContract(t, store) })
 	ctx := context.Background()
 	clock := newClock()
 	config := configuration(clock)
@@ -484,4 +527,50 @@ func TestDefaultRateLimiterAndLoginMode(t *testing.T) {
 	expect(t, err, vigilia.ErrRateLimited)
 	_, err = a.Login(ctx, vigilia.LoginInput{Identifier: "limited", Password: password})
 	expect(t, err, vigilia.ErrUnauthorized)
+}
+
+func provisioningContract(t *testing.T, store vigilia.Store) {
+	ctx := context.Background()
+	clock := newClock()
+	conf := configuration(clock)
+	conf.LoginMode = vigilia.EmailLogin
+	conf.ValidateSessions = true
+	deps := dependencies(store)
+	provisioner, err := vigilia.NewProvisioner(conf, store, deps.Passwords)
+	check(t, err)
+	input := vigilia.RegisterInput{Email: "Provisioned@Example.Test", Password: password}
+	_, err = provisioner.CreateAccount(ctx, input, vigilia.Grants{Roles: []string{""}})
+	expect(t, err, vigilia.ErrInvalidInput)
+	user, err := provisioner.CreateAccount(ctx, input, vigilia.Grants{Roles: []string{"admin"}})
+	check(t, err)
+	if user.Email != "provisioned@example.test" {
+		t.Fatal("email not normalized")
+	}
+	_, err = provisioner.CreateAccount(ctx, input, vigilia.Grants{})
+	expect(t, err, vigilia.ErrConflict)
+	check(t, store.Read(ctx, func(tx vigilia.Reader) error {
+		account, err := tx.Account(user.ID)
+		if err != nil {
+			return err
+		}
+		if account.PasswordHash == password || !bytes.HasPrefix([]byte(account.PasswordHash), []byte("$argon2id$")) {
+			t.Fatal("password is not hashed")
+		}
+		return nil
+	}))
+	auth, err := vigilia.New(conf, deps)
+	check(t, err)
+	pair := login(t, auth, user.Email, password)
+	check(t, auth.ValidateRoles(principal(t, auth, pair.AccessToken), "admin"))
+	updated, err := provisioner.ReplacePassword(ctx, input.Email, changed)
+	check(t, err)
+	if updated.ID != user.ID {
+		t.Fatal("user identity changed")
+	}
+	_, err = auth.ValidateToken(ctx, pair.AccessToken)
+	expect(t, err, vigilia.ErrUnauthorized)
+	_, err = auth.Login(ctx, vigilia.LoginInput{Identifier: user.Email, Password: password})
+	expect(t, err, vigilia.ErrUnauthorized)
+	pair = login(t, auth, user.Email, changed)
+	check(t, auth.ValidateRoles(principal(t, auth, pair.AccessToken), "admin"))
 }

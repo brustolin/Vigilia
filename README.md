@@ -33,7 +33,7 @@ curl -i -X POST http://127.0.0.1:8080/auth/login \
   -d '{"identifier":"ada","password":"a sufficiently long passphrase"}'
 ```
 
-Use the returned access token as an `Authorization: Bearer <access_token>` header on protected requests. This example listens on loopback and deliberately uses volatile storage. Deploy behind HTTPS and persist signing keys securely.
+Use the returned access token as an `Authorization: Bearer <accessToken>` header on protected requests. This example listens on loopback and deliberately uses volatile storage. Deploy behind HTTPS and persist signing keys securely.
 
 ## Construct an authenticator
 
@@ -69,7 +69,7 @@ if err := store.Migrate(ctx); err != nil {
 }
 ```
 
-Run `Migrate` as part of database provisioning or deployment. The initial schema is versioned and checksum-verified. For an existing `*pgxpool.Pool`, use `postgresql.New(pool)`; the application retains ownership and closes that pool. Vigilia uses the configured PostgreSQL search path.
+Run `Migrate` as part of database provisioning or deployment. The initial migration creates the `vgl` schema and its tables, with version and checksum tracking in `vgl.migrations`. The migration role needs permission to create the schema and its objects. For an existing `*pgxpool.Pool`, use `postgresql.New(pool)`; the application retains ownership and closes that pool. All Vigilia tables are schema-qualified, so the adapter works independently of the configured PostgreSQL search path.
 
 ## Register HTTP endpoints
 
@@ -91,15 +91,15 @@ Set `Enabled` to a list for an exact selection, or use `Disabled` to remove rout
 | --- | --- | --- | --- |
 | POST | /auth/register | email and/or username, password | 201, safe user |
 | POST | /auth/login | identifier, password | 200, token pair |
-| POST | /auth/renew | refresh_token | 200, new token pair |
-| POST | /auth/logout | refresh_token | 204 |
+| POST | /auth/renew | refreshToken | 200, new token pair |
+| POST | /auth/logout | refreshToken | 204 |
 | POST | /auth/logout-all | Bearer access token | 204 |
-| PUT | /auth/password | current_password, new_password, bearer access token | 204 |
+| PUT | /auth/password | currentPassword, newPassword, bearer access token | 204 |
 | GET | /auth/me | Bearer access token | 200, safe user |
 | POST | /auth/forgot-password | identifier | 204 |
-| POST | /auth/reset-password | reset_token, new_password | 204 |
+| POST | /auth/reset-password | resetToken, newPassword | 204 |
 
-Login and renew return JSON with `access_token`, `refresh_token`, `token_type` (Bearer), and `expires_in` (seconds). Responses are marked `Cache-Control: no-store`. Password changes and resets revoke existing sessions, so clients log in again. Logout uses the refresh token to identify the session even when its access token is expired.
+Login and renew return JSON with `accessToken`, `refreshToken`, `tokenType` (Bearer), and `expiresIn` (seconds). Responses are marked `Cache-Control: no-store`. Password changes and resets revoke existing sessions, so clients log in again. Logout uses the refresh token to identify the session even when its access token is expired.
 
 ## Authentication and authorization
 
@@ -214,7 +214,7 @@ go vet ./...
 go test -race ./...
 ```
 
-For PostgreSQL integration tests, point at a disposable database. The suite creates and drops a uniquely named schema, runs migrations twice, and exercises the same lifecycle, policy, rollback and concurrent refresh tests as the in-memory adapter.
+For PostgreSQL integration tests, point at a disposable database server using a role with permission to create databases. The suite creates and drops a uniquely named test database, runs migrations twice, verifies the `vgl` schema, and exercises the same lifecycle, policy, rollback and concurrent refresh tests as the in-memory adapter.
 
 ```sh
 docker run --rm -p 127.0.0.1:55432:5432 \
@@ -232,3 +232,7 @@ VIGILIA_TEST_DATABASE_URL='postgres://vigilia:vigilia_test@127.0.0.1:55432/vigil
 - [RFC 9700 — refresh token security](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14)
 - [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 - [OWASP authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)
+
+### Administrative provisioning
+
+Use `vigilia.NewProvisioner(config, store, nil)` in trusted administrative tools without configuring token signing. `CreateAccount` atomically stores the credential hash and initial grants; `ReplacePassword` retains grants and revokes sessions and recovery tokens. Authenticate and authorize callers before exposing these operations. PostgreSQL stores also expose `VerifySchema(ctx)` to check the installed migration without changing it.

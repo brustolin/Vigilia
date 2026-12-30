@@ -200,18 +200,18 @@ type registerBody struct {
 	Password string  `json:"password"`
 }
 type renewBody struct {
-	RefreshToken string `json:"refresh_token"`
+	RefreshToken string `json:"refreshToken"`
 }
 type changeBody struct {
-	CurrentPassword string `json:"current_password"`
-	NewPassword     string `json:"new_password"`
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
 }
 type recoveryBody struct {
 	Identifier string `json:"identifier"`
 }
 type resetBody struct {
-	ResetToken  string `json:"reset_token"`
-	NewPassword string `json:"new_password"`
+	ResetToken  string `json:"resetToken"`
+	NewPassword string `json:"newPassword"`
 }
 
 func value(s *string) string {

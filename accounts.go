@@ -13,11 +13,15 @@ import (
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 
 func (a *Authenticator) identifier(value string) (LoginMode, string, error) {
+	return loginIdentifier(a.config.LoginMode, value)
+}
+
+func loginIdentifier(mode LoginMode, value string) (LoginMode, string, error) {
 	value = normalize(value)
 	if value == "" || len(value) > 320 {
 		return "", "", ErrInvalidInput
 	}
-	kind := a.config.LoginMode
+	kind := mode
 	if kind == EitherLogin {
 		kind = UsernameLogin
 		if strings.Contains(value, "@") {
@@ -45,11 +49,15 @@ func normalizeUser(email, username string, mode LoginMode) (string, string, erro
 }
 
 func (a *Authenticator) checkPassword(password string) error {
-	if len(password) < a.config.MinPasswordBytes || len(password) > a.config.MaxPasswordBytes {
+	return validatePassword(a.config, password)
+}
+
+func validatePassword(config Config, password string) error {
+	if len(password) < config.MinPasswordBytes || len(password) > config.MaxPasswordBytes {
 		return ErrInvalidInput
 	}
-	if a.config.PasswordPolicy != nil {
-		if err := a.config.PasswordPolicy(password); err != nil {
+	if config.PasswordPolicy != nil {
+		if err := config.PasswordPolicy(password); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 	}

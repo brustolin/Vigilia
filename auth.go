@@ -57,17 +57,8 @@ func New(config Config, deps Dependencies) (*Authenticator, error) {
 	if deps.Store == nil {
 		return nil, fmt.Errorf("store is required")
 	}
-	if config.NewUserID == nil {
-		config.NewUserID = func() (string, error) { return uuid.NewV7().String(), nil }
-	}
-	if config.Clock == nil {
-		config.Clock = time.Now
-	}
-	if config.LoginMode == "" {
-		config.LoginMode = EitherLogin
-	}
-	if config.LoginMode != EmailLogin && config.LoginMode != UsernameLogin && config.LoginMode != EitherLogin {
-		return nil, fmt.Errorf("invalid login mode")
+	if err := configureCredentials(&config); err != nil {
+		return nil, err
 	}
 	if config.Tokens.AccessLifetime == 0 {
 		config.Tokens.AccessLifetime = 15 * time.Minute
@@ -84,17 +75,7 @@ func New(config Config, deps Dependencies) (*Authenticator, error) {
 	if config.RecoveryLifetime == 0 {
 		config.RecoveryLifetime = 30 * time.Minute
 	}
-	if config.MinPasswordBytes == 0 {
-		config.MinPasswordBytes = 15
-	}
-	if config.MaxPasswordBytes == 0 {
-		config.MaxPasswordBytes = 1024
-	}
-	if config.MaxConcurrentPasswordOperations == 0 {
-		config.MaxConcurrentPasswordOperations = 4
-	}
-	if config.SessionLifetime <= 0 || config.SessionIdleTimeout <= 0 || config.RecoveryLifetime <= 0 ||
-		config.MinPasswordBytes < 1 || config.MaxPasswordBytes < config.MinPasswordBytes || config.MaxPasswordBytes > 16384 || config.MaxConcurrentPasswordOperations < 1 || config.MaxConcurrentPasswordOperations > 64 {
+	if config.SessionLifetime <= 0 || config.SessionIdleTimeout <= 0 || config.RecoveryLifetime <= 0 {
 		return nil, fmt.Errorf("invalid authentication configuration")
 	}
 	tokens, err := newTokenManager(config.Tokens, config.Clock)
@@ -150,6 +131,34 @@ func (a *Authenticator) limit(ctx context.Context, op, identifier string) error 
 	}
 	if !allowed {
 		return ErrRateLimited
+	}
+	return nil
+}
+
+func configureCredentials(config *Config) error {
+	if config.NewUserID == nil {
+		config.NewUserID = func() (string, error) { return uuid.NewV7().String(), nil }
+	}
+	if config.Clock == nil {
+		config.Clock = time.Now
+	}
+	if config.LoginMode == "" {
+		config.LoginMode = EitherLogin
+	}
+	if config.LoginMode != EmailLogin && config.LoginMode != UsernameLogin && config.LoginMode != EitherLogin {
+		return fmt.Errorf("invalid login mode")
+	}
+	if config.MinPasswordBytes == 0 {
+		config.MinPasswordBytes = 15
+	}
+	if config.MaxPasswordBytes == 0 {
+		config.MaxPasswordBytes = 1024
+	}
+	if config.MaxConcurrentPasswordOperations == 0 {
+		config.MaxConcurrentPasswordOperations = 4
+	}
+	if config.MinPasswordBytes < 1 || config.MaxPasswordBytes < config.MinPasswordBytes || config.MaxPasswordBytes > 16384 || config.MaxConcurrentPasswordOperations < 1 || config.MaxConcurrentPasswordOperations > 64 {
+		return fmt.Errorf("invalid authentication configuration")
 	}
 	return nil
 }

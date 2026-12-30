@@ -1,4 +1,4 @@
-CREATE TABLE vigilia_accounts (
+CREATE TABLE vgl.accounts (
     id text PRIMARY KEY,
     email text UNIQUE,
     username text UNIQUE,
@@ -7,40 +7,40 @@ CREATE TABLE vigilia_accounts (
     CHECK (email IS NOT NULL OR username IS NOT NULL)
 );
 
-CREATE TABLE vigilia_sessions (
+CREATE TABLE vgl.sessions (
     id text PRIMARY KEY,
-    user_id text NOT NULL REFERENCES vigilia_accounts(id) ON DELETE CASCADE,
+    user_id text NOT NULL REFERENCES vgl.accounts(id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL,
     last_used_at timestamptz NOT NULL,
     expires_at timestamptz NOT NULL,
     absolute_expires_at timestamptz NOT NULL,
     revoked_at timestamptz
 );
-CREATE INDEX vigilia_sessions_user_idx ON vigilia_sessions(user_id);
-CREATE INDEX vigilia_sessions_expiry_idx ON vigilia_sessions(absolute_expires_at);
+CREATE INDEX sessions_user_idx ON vgl.sessions(user_id);
+CREATE INDEX sessions_expiry_idx ON vgl.sessions(absolute_expires_at);
 
-CREATE TABLE vigilia_refresh_tokens (
+CREATE TABLE vgl.refresh_tokens (
     digest text PRIMARY KEY,
-    session_id text NOT NULL REFERENCES vigilia_sessions(id) ON DELETE CASCADE,
+    session_id text NOT NULL REFERENCES vgl.sessions(id) ON DELETE CASCADE,
     consumed_at timestamptz
 );
-CREATE INDEX vigilia_refresh_session_idx ON vigilia_refresh_tokens(session_id);
+CREATE INDEX refresh_session_idx ON vgl.refresh_tokens(session_id);
 
-CREATE TABLE vigilia_recovery_tokens (
+CREATE TABLE vgl.recovery_tokens (
     digest text PRIMARY KEY,
-    user_id text NOT NULL REFERENCES vigilia_accounts(id) ON DELETE CASCADE,
+    user_id text NOT NULL REFERENCES vgl.accounts(id) ON DELETE CASCADE,
     expires_at timestamptz NOT NULL,
     consumed_at timestamptz
 );
-CREATE INDEX vigilia_recovery_user_idx ON vigilia_recovery_tokens(user_id);
-CREATE INDEX vigilia_recovery_expiry_idx ON vigilia_recovery_tokens(expires_at);
+CREATE INDEX recovery_user_idx ON vgl.recovery_tokens(user_id);
+CREATE INDEX recovery_expiry_idx ON vgl.recovery_tokens(expires_at);
 
-CREATE TABLE vigilia_grants (
-    user_id text PRIMARY KEY REFERENCES vigilia_accounts(id) ON DELETE CASCADE,
+CREATE TABLE vgl.grants (
+    user_id text PRIMARY KEY REFERENCES vgl.accounts(id) ON DELETE CASCADE,
     roles text[] NOT NULL DEFAULT '{}',
     permissions text[] NOT NULL DEFAULT '{}'
 );
-CREATE TABLE vigilia_role_permissions (
+CREATE TABLE vgl.role_permissions (
     role text PRIMARY KEY,
     permissions text[] NOT NULL DEFAULT '{}'
 );

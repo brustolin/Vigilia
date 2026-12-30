@@ -3,6 +3,7 @@ package vigilia
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 func (a *Authenticator) ChangePassword(ctx context.Context, current, newPassword string) error {
@@ -49,14 +50,18 @@ func (a *Authenticator) ChangePassword(ctx context.Context, current, newPassword
 }
 
 func (a *Authenticator) replacePassword(tx Writer, account Account, hash string) error {
+	return replacePassword(tx, account, hash, a.now())
+}
+
+func replacePassword(tx Writer, account Account, hash string, now time.Time) error {
 	account.PasswordHash = hash
 	if err := tx.UpdateAccount(account); err != nil {
 		return err
 	}
-	if err := tx.RevokeRecoveries(account.ID, a.now()); err != nil {
+	if err := tx.RevokeRecoveries(account.ID, now); err != nil {
 		return err
 	}
-	return tx.RevokeSessions(account.ID, a.now())
+	return tx.RevokeSessions(account.ID, now)
 }
 
 func (a *Authenticator) passwordChanged(ctx context.Context, user User) {
