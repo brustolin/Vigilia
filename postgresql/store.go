@@ -60,24 +60,35 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(8220462206112)"); err != nil {
+	if _, err = tx.Exec(ctx, migrationLockSQL); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS vgl"); err != nil {
+	if _, err = tx.Exec(ctx, createSchemaSQL); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS vgl.migrations (version int PRIMARY KEY, checksum text NOT NULL)"); err != nil {
+	if _, err = tx.Exec(ctx, createMigrationsSQL); err != nil {
 		return err
 	}
 	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(migration1)))
 	var existing string
-	err = tx.QueryRow(ctx, "SELECT checksum FROM vgl.migrations WHERE version=1").Scan(&existing)
+	sql, args, err := migrations.selectColumns(migrations.checksum).where(eq(migrations.version, 1)).build()
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, sql, args...).Scan(&existing)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if _, err = tx.Exec(ctx, migration1); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "INSERT INTO vgl.migrations VALUES (1,$1)", checksum); err != nil {
+		sql, args, err := migrations.insert(migrationValues{
+			migrations.version:  1,
+			migrations.checksum: checksum,
+		}).build()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, sql, args...); err != nil {
 			return err
 		}
 	case err != nil:
@@ -94,7 +105,11 @@ func (s *Store) VerifySchema(ctx context.Context) error {
 		return fmt.Errorf("postgresql pool required")
 	}
 	var checksum string
-	if err := s.pool.QueryRow(ctx, "SELECT checksum FROM vgl.migrations WHERE version=1").Scan(&checksum); err != nil {
+	sql, args, err := migrations.selectColumns(migrations.checksum).where(eq(migrations.version, 1)).build()
+	if err != nil {
+		return err
+	}
+	if err := s.pool.QueryRow(ctx, sql, args...).Scan(&checksum); err != nil {
 		return fmt.Errorf("verify Vigilia migration 1: %w", err)
 	}
 	if checksum != fmt.Sprintf("%x", sha256.Sum256([]byte(migration1))) {
@@ -184,22 +199,42 @@ func readTime(t *time.Time) time.Time {
 	return *t
 }
 
-const accountFields = "id, COALESCE(email,''), COALESCE(username,''), disabled, password_hash"
-
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+func readString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
 func scanAccount(row pgx.Row) (standard.Account, error) {
 	var a standard.Account
-	err := row.Scan(&a.ID, &a.Email, &a.Username, &a.Disabled, &a.PasswordHash)
+	var email, username *string
+	err := row.Scan(&a.ID, &email, &username, &a.Disabled, &a.PasswordHash)
+	a.Email = readString(email)
+	a.Username = readString(username)
 	return a, translate(err)
 }
+func (r *repository) account(predicate expression[accountTag]) (standard.Account, error) {
+	sql, args, err := accounts.selectColumns().where(predicate).build()
+	if err != nil {
+		return standard.Account{}, err
+	}
+	return scanAccount(r.tx.QueryRow(r.ctx, sql, args...))
+}
 func (r *repository) Account(id string) (standard.Account, error) {
-	return scanAccount(r.tx.QueryRow(r.ctx, "SELECT "+accountFields+" FROM vgl.accounts WHERE id=$1", id))
+	return r.account(eq(accounts.id, id))
 }
 func (r *repository) FindAccount(kind vigilia.LoginMode, value string) (standard.Account, error) {
 	switch kind {
 	case vigilia.EmailLogin:
-		return scanAccount(r.tx.QueryRow(r.ctx, "SELECT "+accountFields+" FROM vgl.accounts WHERE email=$1", value))
+		return r.account(eq(accounts.email, value))
 	case vigilia.UsernameLogin:
-		return scanAccount(r.tx.QueryRow(r.ctx, "SELECT "+accountFields+" FROM vgl.accounts WHERE username=$1", value))
+		return r.account(eq(accounts.username, value))
 	default:
 		return standard.Account{}, vigilia.ErrNotFound
 	}
@@ -207,7 +242,11 @@ func (r *repository) FindAccount(kind vigilia.LoginMode, value string) (standard
 func (r *repository) Session(id string) (standard.Session, error) {
 	var s standard.Session
 	var revoked *time.Time
-	err := r.tx.QueryRow(r.ctx, "SELECT id,user_id,created_at,last_used_at,expires_at,absolute_expires_at,revoked_at FROM vgl.sessions WHERE id=$1", id).Scan(
+	sql, args, err := sessions.selectColumns().where(eq(sessions.id, id)).build()
+	if err != nil {
+		return s, err
+	}
+	err = r.tx.QueryRow(r.ctx, sql, args...).Scan(
 		&s.ID, &s.UserID, &s.CreatedAt, &s.LastUsedAt, &s.ExpiresAt, &s.AbsoluteExpiresAt, &revoked)
 	s.RevokedAt = readTime(revoked)
 	return s, translate(err)
@@ -215,14 +254,22 @@ func (r *repository) Session(id string) (standard.Session, error) {
 func (r *repository) Refresh(digest string) (standard.RefreshRecord, error) {
 	var record standard.RefreshRecord
 	var consumed *time.Time
-	err := r.tx.QueryRow(r.ctx, "SELECT digest,session_id,consumed_at FROM vgl.refresh_tokens WHERE digest=$1", digest).Scan(&record.Digest, &record.SessionID, &consumed)
+	sql, args, err := refreshTokens.selectColumns().where(eq(refreshTokens.digest, digest)).build()
+	if err != nil {
+		return record, err
+	}
+	err = r.tx.QueryRow(r.ctx, sql, args...).Scan(&record.Digest, &record.SessionID, &consumed)
 	record.ConsumedAt = readTime(consumed)
 	return record, translate(err)
 }
 func (r *repository) Recovery(digest string) (standard.RecoveryRecord, error) {
 	var record standard.RecoveryRecord
 	var consumed *time.Time
-	err := r.tx.QueryRow(r.ctx, "SELECT digest,user_id,expires_at,consumed_at FROM vgl.recovery_tokens WHERE digest=$1", digest).Scan(&record.Digest, &record.UserID, &record.ExpiresAt, &consumed)
+	sql, args, err := recoveryTokens.selectColumns().where(eq(recoveryTokens.digest, digest)).build()
+	if err != nil {
+		return record, err
+	}
+	err = r.tx.QueryRow(r.ctx, sql, args...).Scan(&record.Digest, &record.UserID, &record.ExpiresAt, &consumed)
 	record.ConsumedAt = readTime(consumed)
 	return record, translate(err)
 }
@@ -233,13 +280,17 @@ func names(values []string) []string {
 }
 func (r *repository) Grants(id string) (standard.Grants, error) {
 	var g standard.Grants
-	err := r.tx.QueryRow(r.ctx, `SELECT COALESCE(g.roles,'{}'),COALESCE(g.permissions,'{}')
-FROM vgl.accounts a LEFT JOIN vgl.grants g ON g.user_id=a.id WHERE a.id=$1 AND NOT a.disabled`, id).Scan(&g.Roles, &g.Permissions)
+	err := r.tx.QueryRow(r.ctx, grantsSQL, id).Scan(&g.Roles, &g.Permissions)
 	if err != nil {
 		return g, translate(err)
 	}
 	permissions := append([]string{}, g.Permissions...)
-	rows, err := r.tx.Query(r.ctx, "SELECT permissions FROM vgl.role_permissions WHERE role=ANY($1)", g.Roles)
+	sql, args, err := rolePermissions.selectColumns(rolePermissions.permissions).
+		where(equalsAny(rolePermissions.role, g.Roles)).build()
+	if err != nil {
+		return g, err
+	}
+	rows, err := r.tx.Query(r.ctx, sql, args...)
 	if err != nil {
 		return g, err
 	}
@@ -257,11 +308,30 @@ FROM vgl.accounts a LEFT JOIN vgl.grants g ON g.user_id=a.id WHERE a.id=$1 AND N
 	return standard.Grants{Roles: names(g.Roles), Permissions: names(permissions)}, nil
 }
 func (r *repository) InsertAccount(a standard.Account) error {
-	_, err := r.tx.Exec(r.ctx, "INSERT INTO vgl.accounts (id,email,username,disabled,password_hash) VALUES ($1,NULLIF($2,''),NULLIF($3,''),$4,$5)", a.ID, a.Email, a.Username, a.Disabled, a.PasswordHash)
+	sql, args, err := accounts.insert(accountValues{
+		accounts.id:           a.ID,
+		accounts.email:        nullableString(a.Email),
+		accounts.username:     nullableString(a.Username),
+		accounts.disabled:     a.Disabled,
+		accounts.passwordHash: a.PasswordHash,
+	}).build()
+	if err != nil {
+		return err
+	}
+	_, err = r.tx.Exec(r.ctx, sql, args...)
 	return translate(err)
 }
 func (r *repository) UpdateAccount(a standard.Account) error {
-	tag, err := r.tx.Exec(r.ctx, "UPDATE vgl.accounts SET email=NULLIF($2,''), username=NULLIF($3,''), disabled=$4, password_hash=$5 WHERE id=$1", a.ID, a.Email, a.Username, a.Disabled, a.PasswordHash)
+	sql, args, err := accounts.update(accountValues{
+		accounts.email:        nullableString(a.Email),
+		accounts.username:     nullableString(a.Username),
+		accounts.disabled:     a.Disabled,
+		accounts.passwordHash: a.PasswordHash,
+	}).where(eq(accounts.id, a.ID)).build()
+	if err != nil {
+		return err
+	}
+	tag, err := r.tx.Exec(r.ctx, sql, args...)
 	if err != nil {
 		return translate(err)
 	}
@@ -271,8 +341,7 @@ func (r *repository) UpdateAccount(a standard.Account) error {
 	return nil
 }
 func (r *repository) PutSession(s standard.Session) error {
-	tag, err := r.tx.Exec(r.ctx, `INSERT INTO vgl.sessions AS existing VALUES ($1,$2,$3,$4,$5,$6,$7)
-ON CONFLICT (id) DO UPDATE SET last_used_at=EXCLUDED.last_used_at,expires_at=EXCLUDED.expires_at,revoked_at=EXCLUDED.revoked_at WHERE existing.user_id=EXCLUDED.user_id`,
+	tag, err := r.tx.Exec(r.ctx, putSessionSQL,
 		s.ID, s.UserID, s.CreatedAt, s.LastUsedAt, s.ExpiresAt, s.AbsoluteExpiresAt, nullableTime(s.RevokedAt))
 	if err != nil {
 		return translate(err)
@@ -283,8 +352,7 @@ ON CONFLICT (id) DO UPDATE SET last_used_at=EXCLUDED.last_used_at,expires_at=EXC
 	return nil
 }
 func (r *repository) PutRefresh(record standard.RefreshRecord) error {
-	tag, err := r.tx.Exec(r.ctx, `INSERT INTO vgl.refresh_tokens AS existing VALUES ($1,$2,$3)
-ON CONFLICT (digest) DO UPDATE SET consumed_at=EXCLUDED.consumed_at WHERE existing.session_id=EXCLUDED.session_id`, record.Digest, record.SessionID, nullableTime(record.ConsumedAt))
+	tag, err := r.tx.Exec(r.ctx, putRefreshSQL, record.Digest, record.SessionID, nullableTime(record.ConsumedAt))
 	if err != nil {
 		return translate(err)
 	}
@@ -294,8 +362,7 @@ ON CONFLICT (digest) DO UPDATE SET consumed_at=EXCLUDED.consumed_at WHERE existi
 	return nil
 }
 func (r *repository) PutRecovery(record standard.RecoveryRecord) error {
-	tag, err := r.tx.Exec(r.ctx, `INSERT INTO vgl.recovery_tokens AS existing VALUES ($1,$2,$3,$4)
-ON CONFLICT (digest) DO UPDATE SET consumed_at=EXCLUDED.consumed_at WHERE existing.user_id=EXCLUDED.user_id`, record.Digest, record.UserID, record.ExpiresAt, nullableTime(record.ConsumedAt))
+	tag, err := r.tx.Exec(r.ctx, putRecoverySQL, record.Digest, record.UserID, record.ExpiresAt, nullableTime(record.ConsumedAt))
 	if err != nil {
 		return translate(err)
 	}
@@ -305,11 +372,21 @@ ON CONFLICT (digest) DO UPDATE SET consumed_at=EXCLUDED.consumed_at WHERE existi
 	return nil
 }
 func (r *repository) RevokeSessions(id string, now time.Time) error {
-	_, err := r.tx.Exec(r.ctx, "UPDATE vgl.sessions SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL", id, now)
+	sql, args, err := sessions.update(sessionValues{sessions.revokedAt: now}).
+		where(eq(sessions.userID, id), isNull(sessions.revokedAt)).build()
+	if err != nil {
+		return err
+	}
+	_, err = r.tx.Exec(r.ctx, sql, args...)
 	return err
 }
 func (r *repository) RevokeRecoveries(id string, now time.Time) error {
-	_, err := r.tx.Exec(r.ctx, "UPDATE vgl.recovery_tokens SET consumed_at=$2 WHERE user_id=$1 AND consumed_at IS NULL", id, now)
+	sql, args, err := recoveryTokens.update(recoveryValues{recoveryTokens.consumedAt: now}).
+		where(eq(recoveryTokens.userID, id), isNull(recoveryTokens.consumedAt)).build()
+	if err != nil {
+		return err
+	}
+	_, err = r.tx.Exec(r.ctx, sql, args...)
 	return err
 }
 func validNames(values []string) bool {
@@ -324,22 +401,28 @@ func (r *repository) SetGrants(id string, g standard.Grants) error {
 	if !validNames(g.Roles) || !validNames(g.Permissions) {
 		return vigilia.ErrInvalidInput
 	}
-	_, err := r.tx.Exec(r.ctx, `INSERT INTO vgl.grants VALUES ($1,$2,$3)
-ON CONFLICT (user_id) DO UPDATE SET roles=EXCLUDED.roles,permissions=EXCLUDED.permissions`, id, names(g.Roles), names(g.Permissions))
+	_, err := r.tx.Exec(r.ctx, setGrantsSQL, id, names(g.Roles), names(g.Permissions))
 	return translate(err)
 }
 func (r *repository) SetRolePermissions(role string, permissions []string) error {
 	if strings.TrimSpace(role) == "" || !validNames(permissions) {
 		return vigilia.ErrInvalidInput
 	}
-	_, err := r.tx.Exec(r.ctx, `INSERT INTO vgl.role_permissions VALUES ($1,$2)
-ON CONFLICT (role) DO UPDATE SET permissions=EXCLUDED.permissions`, role, names(permissions))
+	_, err := r.tx.Exec(r.ctx, setRolePermissionsSQL, role, names(permissions))
 	return translate(err)
 }
 func (r *repository) Cleanup(now time.Time) error {
-	if _, err := r.tx.Exec(r.ctx, "DELETE FROM vgl.sessions WHERE absolute_expires_at<=$1", now); err != nil {
+	sql, args, err := sessions.delete().where(lessOrEqual(sessions.absoluteExpiresAt, now)).build()
+	if err != nil {
 		return err
 	}
-	_, err := r.tx.Exec(r.ctx, "DELETE FROM vgl.recovery_tokens WHERE expires_at<=$1", now)
+	if _, err = r.tx.Exec(r.ctx, sql, args...); err != nil {
+		return err
+	}
+	sql, args, err = recoveryTokens.delete().where(lessOrEqual(recoveryTokens.expiresAt, now)).build()
+	if err != nil {
+		return err
+	}
+	_, err = r.tx.Exec(r.ctx, sql, args...)
 	return err
 }
