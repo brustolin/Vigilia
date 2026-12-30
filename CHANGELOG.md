@@ -1,6 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- Added read-only PostgreSQL schema verification and trusted atomic account provisioning and password replacement.
+- Breaking HTTP contract change: authentication payloads now use camelCase JSON field names.
+- Breaking PostgreSQL schema change: the initial migration now creates unprefixed tables and migration tracking in the dedicated `vgl` schema. Requires a fresh installation.
+
 ## 0.1.0
+
+Initial release.
 
 ### Added
 
